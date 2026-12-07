@@ -1,5 +1,17 @@
 # Changelog
 
+## [v3.1.0](https://github.com/dNationCloud/kubernetes-monitoring/tree/v3.1.0) (2026-12-07)
+
+[Full Changelog](https://github.com/dNationCloud/kubernetes-monitoring/compare/v3.0.5...v3.1.0)
+
+**Closed issues:**
+
+- Upgrade dashboards to support Grafana 11 [\#199](https://github.com/dNationCloud/kubernetes-monitoring/issues/199)
+
+**Merged pull requests:**
+
+- Add Proxmox PVE dashboard [\#227](https://github.com/dNationCloud/kubernetes-monitoring/pull/227)
+
 ## [v3.0.5](https://github.com/dNationCloud/kubernetes-monitoring/tree/v3.0.5) (2026-10-19)
 
 [Full Changelog](https://github.com/dNationCloud/kubernetes-monitoring/compare/v3.0.4...v3.0.5)
@@ -707,6 +719,8 @@
 
 - Add jsonnet build and lint to the GitHub CI/CD pipeline and update chart version [\#2](https://github.com/dNationCloud/kubernetes-monitoring/pull/2)
 - Add GitHub CI/CD [\#1](https://github.com/dNationCloud/kubernetes-monitoring/pull/1)
+
+
 
 
 
