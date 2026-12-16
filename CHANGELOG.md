@@ -1,5 +1,13 @@
 # Changelog
 
+## [v3.1.1](https://github.com/dNationCloud/kubernetes-monitoring/tree/v3.1.1) (2026-12-16)
+
+[Full Changelog](https://github.com/dNationCloud/kubernetes-monitoring/compare/v3.1.0...v3.1.1)
+
+**Merged pull requests:**
+
+- Adjust the VFIO GPU dashboard [\#233](https://github.com/dNationCloud/kubernetes-monitoring/pull/233)
+
 ## [v3.1.0](https://github.com/dNationCloud/kubernetes-monitoring/tree/v3.1.0) (2026-12-07)
 
 [Full Changelog](https://github.com/dNationCloud/kubernetes-monitoring/compare/v3.0.5...v3.1.0)
@@ -719,6 +727,8 @@
 
 - Add jsonnet build and lint to the GitHub CI/CD pipeline and update chart version [\#2](https://github.com/dNationCloud/kubernetes-monitoring/pull/2)
 - Add GitHub CI/CD [\#1](https://github.com/dNationCloud/kubernetes-monitoring/pull/1)
+
+
 
 
 
