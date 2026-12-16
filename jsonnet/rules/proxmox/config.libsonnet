@@ -57,6 +57,8 @@
     node: 'platform="proxmox", job="node-exporter"',
     smart: 'platform="proxmox", job="smartctl-exporter"',
     ceph: 'platform="proxmox"',
+    blackbox: 'platform="proxmox", job="blackbox-exporter"',
+    chrony: 'platform="proxmox", job="chrony-exporter"',
   },
 
   alerts: {
@@ -139,6 +141,89 @@
       'for': '0m',
       operator: '>=',
       warning: 1,
+      labels: {},
+    },
+    // Days until the TLS certificate of the PVE API (port 8006) expires
+    // (blackbox probe in Alloy)
+    certExpiry: {
+      enabled: true,
+      type: 'absolute',
+      'for': '5m',
+      operator: '<=',
+      critical: 5,
+      labels: {},
+    },
+    // PVE API (port 8006) of a node does not respond to any node (blackbox
+    // probe in Alloy, every node probes all nodes)
+    apiDown: {
+      enabled: true,
+      type: 'absolute',
+      'for': '5m',
+      operator: '<=',
+      critical: 0,
+      labels: {},
+    },
+    // Deviation of the node clock from the cluster median in ms
+    // (chrony_exporter: offset of each node from NTP time)
+    timeOffset: {
+      enabled: true,
+      type: 'absolute',
+      'for': '5m',
+      operator: '>=',
+      warning: 10,
+      critical: 50,
+      labels: {},
+    },
+    // Storage is not available on a node (pve_up of storage/<node>/<storage> is 0)
+    storageDown: {
+      enabled: true,
+      type: 'absolute',
+      'for': '5m',
+      operator: '<=',
+      critical: 0,
+      labels: {},
+    },
+    // Storage usage. percent: used %, absolute: free bytes (use operator '<=')
+    storageUsage: {
+      enabled: true,
+      type: 'percent',
+      'for': '5m',
+      operator: '>=',
+      warning: 80,
+      critical: 90,
+      labels: {},
+    },
+    // Number of different PVE versions on the nodes of a cluster. Normal for a
+    // while during an upgrade, so it alerts only when it lasts.
+    versionMismatch: {
+      enabled: true,
+      type: 'absolute',
+      'for': '8h',
+      operator: '>',
+      warning: 1,
+      labels: {},
+    },
+
+    // Corosync (pve-corosync textfile script), every node reports its own view.
+    // Node has no quorum (corosync_quorate 0) or corosync does not run on it
+    // (corosync_up 0, value -1). The script and Alloy run every 60 s, so the
+    // alert fires 1-2 minutes after quorum is lost.
+    corosyncQuorum: {
+      enabled: true,
+      type: 'absolute',
+      'for': '0m',
+      operator: '<=',
+      critical: 0,
+      labels: {},
+    },
+    // Latency of a corosync link in ms (knet average over its last 2048 pings).
+    // Proxmox VE requires under 5 ms.
+    corosyncLatency: {
+      enabled: true,
+      type: 'absolute',
+      'for': '5m',
+      operator: '>',
+      critical: 5,
       labels: {},
     },
 
