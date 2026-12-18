@@ -24,6 +24,7 @@
 
 local ceph = import 'rules/proxmox/ceph.libsonnet';
 local defaults = import 'rules/proxmox/config.libsonnet';
+local corosync = import 'rules/proxmox/corosync.libsonnet';
 local lib = import 'rules/proxmox/lib.libsonnet';
 local nodes = import 'rules/proxmox/nodes.libsonnet';
 
@@ -38,6 +39,7 @@ function(customConfig={})
   local sets = {
     'proxmox-nodes': nodes,
     'proxmox-ceph': ceph,
+    'proxmox-corosync': corosync,
   };
   {
     ['%s.json' % name]: {

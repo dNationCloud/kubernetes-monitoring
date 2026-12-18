@@ -21,6 +21,23 @@
   at least 3m (two samples are needed even when one scrape is late).
 */
 
+// Storage usage. A shared storage (Ceph, NFS, ...) is reported once per node,
+// so it is reduced to one value per storage; a local storage stays per node.
+// %(value)s is the value of one storage series.
+local storageUsage(value) = |||
+  max by (cluster, storage, node) (
+    %(value)s
+    * on (cluster, id) group_left (storage, node) max by (cluster, id, storage, node) (pve_storage_info{%%(selector)s})
+    unless on (cluster, id) max by (cluster, id) (pve_storage_shared{%%(selector)s} == 1)
+  )
+  or
+  max by (cluster, storage) (
+    %(value)s
+    * on (cluster, id) group_left (storage) max by (cluster, id, storage) (pve_storage_info{%%(selector)s})
+    and on (cluster, id) max by (cluster, id) (pve_storage_shared{%%(selector)s} == 1)
+  )
+||| % { value: value };
+
 {
   nodeDown: {
     name: 'NodeDown',
@@ -122,6 +139,79 @@
     expr: {
       // summed by id: a migrated guest has counts on two nodes
       absolute: 'round(sum by (cluster, id) (increase(pve_guest_oom_kills_total{%(selector)s}[5m])))',
+    },
+  },
+
+  certExpiry: {
+    name: 'CertificateExpiry',
+    source: 'blackbox',
+    message: 'TLS certificate of the PVE API (port 8006) on node {{ $labels.instance }} in cluster {{ $labels.cluster }} expires in {{ printf "%.1f" $value }} days.',
+    expr: {
+      // days until expiry, negative when already expired
+      absolute: 'min by (cluster, instance) ((probe_ssl_earliest_cert_expiry{%(selector)s} - time()) / 86400)',
+    },
+  },
+
+  apiDown: {
+    name: 'ApiDown',
+    source: 'blackbox',
+    message: 'PVE API (port 8006) of node {{ $labels.instance }} in cluster {{ $labels.cluster }} does not respond.',
+    expr: {
+      // every node probes the API of all nodes (prober label); the API is down
+      // when no node reaches it, so a node that is down is reported too
+      absolute: 'max by (cluster, instance) (probe_success{%(selector)s})',
+    },
+  },
+
+  timeOffset: {
+    name: 'TimeOffset',
+    source: 'chrony',
+    message: 'Clock of node {{ $labels.instance }} in cluster {{ $labels.cluster }} is {{ printf "%.1f" $value }} ms off the other nodes.',
+    expr: {
+      // ms between the node offset from NTP time and the median of all nodes;
+      // the median, so that one wrong clock does not move the reference
+      absolute: |||
+        1000 * abs(
+          max by (cluster, instance) (chrony_tracking_system_time_seconds{%(selector)s})
+          - on (cluster) group_left
+          quantile by (cluster) (0.5, max by (cluster, instance) (chrony_tracking_system_time_seconds{%(selector)s}))
+        )
+      |||,
+    },
+  },
+
+  storageDown: {
+    name: 'StorageDown',
+    source: 'pve',
+    message: 'Storage {{ $labels.id }} in cluster {{ $labels.cluster }} is not available.',
+    expr: {
+      // pve_up of storage/<node>/<storage>: one series per node that uses the
+      // storage, so an unreachable shared storage is reported per node
+      absolute: 'max by (cluster, id) (pve_up{id=~"storage/.+", %(selector)s})',
+    },
+  },
+
+  storageUsage: {
+    name: 'StorageUsage',
+    source: 'pve',
+    message: {
+      percent: 'Storage {{ $labels.storage }}{{ with $labels.node }} on node {{ . }}{{ end }} in cluster {{ $labels.cluster }} is {{ printf "%.1f" $value }} % full.',
+      absolute: 'Storage {{ $labels.storage }}{{ with $labels.node }} on node {{ . }}{{ end }} in cluster {{ $labels.cluster }} has {{ humanize1024 $value }}B free.',
+    },
+    expr: {
+      percent: storageUsage('100 * pve_disk_usage_bytes{id=~"storage/.+", %(selector)s} / pve_disk_size_bytes{id=~"storage/.+", %(selector)s}'),
+      absolute: storageUsage('(pve_disk_size_bytes{id=~"storage/.+", %(selector)s} - pve_disk_usage_bytes{id=~"storage/.+", %(selector)s})'),
+    },
+  },
+
+  versionMismatch: {
+    name: 'VersionMismatch',
+    source: 'pve',
+    message: 'Nodes of cluster {{ $labels.cluster }} run {{ $value }} different PVE versions.',
+    expr: {
+      // number of different versions; only the per node series (id node/<name>),
+      // the cluster scrape reports the version of one node only
+      absolute: 'count by (cluster) (count by (cluster, version) (pve_version_info{id=~"node/.+", %(selector)s}))',
     },
   },
 }
