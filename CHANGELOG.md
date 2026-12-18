@@ -1,5 +1,13 @@
 # Changelog
 
+## [v3.1.2](https://github.com/dNationCloud/kubernetes-monitoring/tree/v3.1.2) (2026-12-18)
+
+[Full Changelog](https://github.com/dNationCloud/kubernetes-monitoring/compare/v3.1.1...v3.1.2)
+
+**Merged pull requests:**
+
+- Add Proxmox alerts and rework the Proxmox VE dashboard [\#234](https://github.com/dNationCloud/kubernetes-monitoring/pull/234)
+
 ## [v3.1.1](https://github.com/dNationCloud/kubernetes-monitoring/tree/v3.1.1) (2026-12-16)
 
 [Full Changelog](https://github.com/dNationCloud/kubernetes-monitoring/compare/v3.1.0...v3.1.1)
@@ -727,6 +735,8 @@
 
 - Add jsonnet build and lint to the GitHub CI/CD pipeline and update chart version [\#2](https://github.com/dNationCloud/kubernetes-monitoring/pull/2)
 - Add GitHub CI/CD [\#1](https://github.com/dNationCloud/kubernetes-monitoring/pull/1)
+
+
 
 
 
