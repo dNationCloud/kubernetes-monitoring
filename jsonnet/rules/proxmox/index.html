@@ -365,7 +365,7 @@
 
 
 <h1 id="proxmox-ve-alerting-rules">Proxmox VE alerting rules</h1>
-<p>Prometheus alert rules for Proxmox VE clusters (nodes and Ceph), kept apart from
+<p>Prometheus alert rules for Proxmox VE clusters (nodes, Corosync and Ceph), kept apart from
 the Kubernetes alerting (<code>rules.jsonnet</code>, <code>templates.libsonnet</code>). They are
 rendered by the jsonnet translator into their own PrometheusRule
 <code>prometheus-rules-proxmox-generated</code> and evaluated by Thanos Ruler.</p>
@@ -393,12 +393,16 @@ rendered by the jsonnet translator into their own PrometheusRule
 <td>Ceph alert definitions, same structure</td>
 </tr>
 <tr>
+<td><code>corosync.libsonnet</code></td>
+<td>Corosync alert definitions, same structure</td>
+</tr>
+<tr>
 <td><code>lib.libsonnet</code></td>
 <td>Generator: turns a definition and its settings into one rule per level, adds the cluster selector, builds per-cluster overrides</td>
 </tr>
 <tr>
 <td><code>../../rules-proxmox.jsonnet</code></td>
-<td>Entry point: merges the Helm values (<code>proxmoxRules</code>) over <code>config.libsonnet</code> and writes <code>proxmox-nodes</code> and <code>proxmox-ceph</code> rule groups</td>
+<td>Entry point: merges the Helm values (<code>proxmoxRules</code>) over <code>config.libsonnet</code> and writes <code>proxmox-nodes</code>, <code>proxmox-ceph</code> and <code>proxmox-corosync</code> rule groups</td>
 </tr>
 <tr>
 <td><code>../../../chart/templates/rules/proxmox-rules.yaml</code></td>
@@ -411,7 +415,7 @@ rendered by the jsonnet translator into their own PrometheusRule
 </tbody>
 </table>
 <p>In short: <strong>thresholds go to Helm values, new or changed alerts go to
-<code>nodes.libsonnet</code> / <code>ceph.libsonnet</code> with their defaults in <code>config.libsonnet</code>.</strong></p>
+<code>nodes.libsonnet</code> / <code>corosync.libsonnet</code> / <code>ceph.libsonnet</code> with their defaults in <code>config.libsonnet</code>.</strong></p>
 <h2 id="why-it-is-separate">Why it is separate</h2>
 <ul>
 <li><strong>Own PrometheusRule.</strong> The ConfigMap carries the translator annotation
@@ -426,15 +430,17 @@ rendered by the jsonnet translator into their own PrometheusRule
 </ul>
 <h2 id="adding-or-changing-an-alert">Adding or changing an alert</h2>
 <ol>
-<li>Add the definition to <code>nodes.libsonnet</code> or <code>ceph.libsonnet</code>: <code>name</code>,
-   <code>source</code> (<code>pve</code>, <code>node</code>, <code>smart</code> or <code>ceph</code>, selects the metric selector),
+<li>Add the definition to <code>nodes.libsonnet</code>, <code>corosync.libsonnet</code> or
+   <code>ceph.libsonnet</code>: <code>name</code>, <code>source</code> (<code>pve</code>, <code>node</code>, <code>smart</code>, <code>ceph</code>,
+   <code>blackbox</code> or <code>chrony</code>, selects the metric selector),
    <code>message</code>, and <code>expr</code> with one PromQL expression per supported threshold
    type. Put <code>%(selector)s</code> into every metric selector of the expression. The
    expression returns the value only; the generator appends the comparison. When
    the value has a different unit per type, give <code>message</code> one text per type.</li>
 <li>Add its defaults to <code>alerts</code> in <code>config.libsonnet</code> under the same key.</li>
 <li>Check the output: <code>make json-rules-proxmox</code> writes the rules to
-   <code>json/proxmox-nodes.json</code> and <code>json/proxmox-ceph.json</code>.</li>
+   <code>json/proxmox-nodes.json</code>, <code>json/proxmox-ceph.json</code> and
+   <code>json/proxmox-corosync.json</code>.</li>
 <li><code>make jsonnet-package-rules</code> packs the jsonnet into the chart.</li>
 </ol>
 

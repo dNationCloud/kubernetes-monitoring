@@ -47,7 +47,7 @@ local prometheus = grafana.query.prometheus;
         prometheus.withExpr(expr) + prometheus.withFormat('table') + prometheus.withInstant(true)
         + (if legendFormat != null then prometheus.withLegendFormat(legendFormat) else {});
 
-      local statBase(title, expr, steps, mapOptions=null, unit='none', desc=null, legendFormat=null) =
+      local statBase(title, expr, steps, mapOptions=null, unit='none', desc=null, legendFormat=null, textMode=null) =
         statPanel.new(title)
         + statPanel.queryOptions.withDatasource('prometheus', '$datasource')
         + statPanel.standardOptions.withUnit(unit)
@@ -58,9 +58,10 @@ local prometheus = grafana.query.prometheus;
         + statPanel.standardOptions.thresholds.withSteps(steps)
         + (if mapOptions != null then statPanel.standardOptions.withMappings([{ type: 'value', options: mapOptions }]) else {})
         + (if desc != null then statPanel.panelOptions.withDescription(desc) else {})
+        + (if textMode != null then statPanel.options.withTextMode(textMode) else {})
         + statPanel.queryOptions.withTargets([promTarget(expr, legendFormat, instant=true)]);
 
-      local timeSeriesBase(title, targets, labelY1=null, unit=null, decimals=null, min=null, max=null, desc=null) =
+      local timeSeriesBase(title, targets, labelY1=null, unit=null, decimals=null, min=null, max=null, desc=null, thresholdSteps=null) =
         timeSeriesPanel.new(title)
         + timeSeriesPanel.queryOptions.withDatasource('prometheus', '$datasource')
         + timeSeriesPanel.fieldConfig.defaults.custom.withShowPoints('never')
@@ -71,9 +72,14 @@ local prometheus = grafana.query.prometheus;
         + (if min != null then timeSeriesPanel.standardOptions.withMin(min) else {})
         + (if max != null then timeSeriesPanel.standardOptions.withMax(max) else {})
         + (if desc != null then timeSeriesPanel.panelOptions.withDescription(desc) else {})
+        + (if thresholdSteps != null then
+             timeSeriesPanel.fieldConfig.defaults.custom.thresholdsStyle.withMode('dashed')
+             + timeSeriesPanel.standardOptions.thresholds.withMode('absolute')
+             + timeSeriesPanel.standardOptions.thresholds.withSteps(thresholdSteps)
+           else {})
         + timeSeriesPanel.queryOptions.withTargets(targets);
 
-      local commonHidden = ['job', '__name__', 'Time', 'cluster', 'container', 'endpoint', 'namespace', 'pod', 'prometheus', 'prometheus_replica', 'service', 'instance', 'id'];
+      local commonHidden = ['job', '__name__', 'Time', 'cluster', 'container', 'endpoint', 'namespace', 'pod', 'prometheus', 'prometheus_replica', 'service', 'instance', 'id', 'platform', 'receive', 'replica', 'tenant_id'];
 
       local hide(name) =
         fieldOverride.byName.new(name)
@@ -114,8 +120,26 @@ local prometheus = grafana.query.prometheus;
         + table.queryOptions.withTransformations(transformations)
         + table.queryOptions.withTargets(targets);
 
+      // Table with one row per series and the share of the selected time range
+      // it was available. The history is in a separate graph.
+      local availabilityTableBase(title, desc, avgExpr, labels) =
+        tableBase(title,
+                  desc,
+                  [
+                    fieldOverride.byName.new('Value')
+                    + fieldOverride.byName.withProperty('displayName', 'Availability')
+                    + fieldOverride.byName.withProperty('unit', 'percent')
+                    + fieldOverride.byName.withProperty('decimals', 2)
+                    + fieldOverride.byName.withProperty('custom.width', 110)
+                    + fieldOverride.byName.withProperty('custom.cellOptions', { type: 'color-background' })
+                    + fieldOverride.byName.withProperty('thresholds', { mode: 'absolute', steps: [{ color: color.red, value: null }, { color: color.green, value: 100 }] }),
+                  ] + [show(l.name, l.disp) for l in labels],
+                  [],
+                  [tableTarget(avgExpr)]);
+
       local upMap = { '0': { text: 'Down', color: color.red }, '1': { text: 'Up', color: color.green }, '-1': { text: '-' } };
-      local usageSteps = [{ color: color.green, value: null }, { color: color.orange, value: 75 }, { color: color.red, value: 90 }];
+      // Same as the ProxmoxStorageUsage alert.
+      local usageSteps = [{ color: color.green, value: null }, { color: color.orange, value: 80 }, { color: color.red, value: 90 }];
       local countSteps = [{ color: 'transparent', value: null }];
       local statusSteps = [{ color: color.red, value: null }, { color: color.green, value: 1 }];
       local certSteps = [{ color: color.red, value: null }, { color: color.orange, value: 0 }, { color: color.green, value: 2592000 }];
@@ -128,25 +152,20 @@ local prometheus = grafana.query.prometheus;
                  unit='string',
                  desc='A cluster without quorum cannot start or migrate guests. Reported by the Proxmox cluster status API.');
 
+      // Shows "online / total" as text; the colour comes from the value, the
+      // percentage of nodes online. count_values turns both counts into labels
+      // for the text, adding 0 keeps the percentage.
       local nodesOnlinePanel =
         statBase('Nodes online',
-                 'count(pve_up{%s} == 1) OR on() vector(-1)' % nodeSelector,
-                 countSteps,
-                 { '-1': { text: '-' } });
-
-      local nodesTotalPanel =
-        statBase('Nodes total',
-                 'count(pve_up{%s}) OR on() vector(-1)' % nodeSelector,
-                 countSteps,
-                 { '-1': { text: '-' } });
-
-      local clusterStoragePanel =
-        statBase('Storage used',
-                 'sum(pve_disk_usage_bytes{%(sel)s}) / sum(pve_disk_size_bytes{%(sel)s}) * 100 OR on() vector(-1)' % { sel: storageSelector },
-                 usageSteps,
-                 { '-1': { text: '-' } },
-                 unit='percent',
-                 desc='Sum over all storages. Shared storage is counted once per node that sees it, so the number is indicative; see the storage table for per-storage detail.');
+                 |||
+                   (count(pve_up{%(sel)s} == 1) OR on() vector(0)) / count(pve_up{%(sel)s}) * 100
+                     + on() group_left(online) (0 * count_values("online", count(pve_up{%(sel)s} == 1) OR on() vector(0)))
+                     + on() group_left(total) (0 * count_values("total", count(pve_up{%(sel)s})))
+                 ||| % { sel: nodeSelector },
+                 [{ color: color.red, value: null }, { color: color.orange, value: 50 }, { color: color.green, value: 100 }],
+                 desc='Nodes online in the Proxmox API out of all cluster nodes. Orange when some nodes are down, red when fewer than half are online.',
+                 legendFormat='{{online}} / {{total}}',
+                 textMode='name');
 
       local guestsRunningPanel =
         statBase('Guests running',
@@ -162,36 +181,38 @@ local prometheus = grafana.query.prometheus;
 
       local nodesTablePanel =
         tableBase('Nodes',
-                  'Cluster members with their current load. Uptime, cores and memory come from the Proxmox node status API.',
+                  'Cluster members. Uptime comes from the Proxmox node status API, the certificate from a probe of the API on port 8006.',
                   [
                     hide('level'),
                     hide('nodeid'),
                     rename('name', 'Node'),
                     statusCol('Value #A', 'Status', upMap, statusSteps, 90),
-                    valueCol('Value #B', 'CPU', 'percent', 1, 90),
-                    valueCol('Value #C', 'Cores', 'none', 0, 80),
-                    valueCol('Value #D', 'Memory used', 'bytes', 1, 130),
-                    valueCol('Value #E', 'Memory total', 'bytes', 1, 130),
-                    valueCol('Value #F', 'Uptime', 's', 0, 130),
+                    valueCol('Value #B', 'Uptime', 's', 0, 130),
                     rename('version', 'PVE version'),
-                    hide('Value #G'),
-                    statusCol('Value #H', 'Cert expiry', {}, certSteps, 120, 's', 1),
+                    hide('Value #C'),
+                    statusCol('Value #D', 'Cert expiry', {}, certSteps, 120, 's', 1),
+                    hide('Value #E'),
+                    statusCol('status',
+                              'Subscription',
+                              { active: { text: 'Active', color: color.green }, notfound: { text: 'None', color: color.orange } },
+                              [{ color: color.orange, value: null }],
+                              120),
                   ],
                   [{ id: 'merge', options: { reducers: [] } }],
                   [
                     tableTarget('max by (id, name) (pve_up{%s} * on(id) group_left(name) max by (id, name) (pve_node_info{%s}))' % [nodeSelector, commonSelector]),
-                    tableTarget('max by (id) (pve_cpu_usage_ratio{%s}) * 100' % nodeSelector),
-                    tableTarget('max by (id) (pve_cpu_usage_limit{%s})' % nodeSelector),
-                    tableTarget('max by (id) (pve_memory_usage_bytes{%s})' % nodeSelector),
-                    tableTarget('max by (id) (pve_memory_size_bytes{%s})' % nodeSelector),
                     tableTarget('max by (id) (pve_uptime_seconds{%s})' % nodeSelector),
                     tableTarget('max by (id, version) (pve_version_info{%s})' % versionSelector),
                     tableTarget('max by (id) (probe_ssl_earliest_cert_expiry{%s} - time())' % blackboxSelector),
+                    // The subscription series carry the node in their own id format;
+                    // rewrite it to node/<name> so the row joins.
+                    tableTarget('label_replace(max by (id, status) (pve_subscription_status{%s} == 1), "id", "node/$1", "id", "[^/]+/(.*)")' % commonSelector),
                   ]);
 
+      // Node exporter versions of CPU, memory and root filesystem, for the overview.
       local nodeCpuPanel =
         timeSeriesBase('Node CPU usage',
-                       [promTarget('(pve_cpu_usage_ratio{%s} * on(id) group_left(name) max by (id, name) (pve_node_info{%s})) * 100' % [nodeSelector, commonSelector], '{{name}}')],
+                       [promTarget('(1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle", %s}[5m]))) * 100' % osSelector, '{{instance}}')],
                        labelY1='CPU',
                        unit='percent',
                        decimals=1,
@@ -200,7 +221,7 @@ local prometheus = grafana.query.prometheus;
 
       local nodeMemoryPanel =
         timeSeriesBase('Node memory usage',
-                       [promTarget('(pve_memory_usage_bytes{%s} / pve_memory_size_bytes{%s} * on(id) group_left(name) max by (id, name) (pve_node_info{%s})) * 100' % [nodeSelector, nodeSelector, commonSelector], '{{name}}')],
+                       [promTarget('(1 - node_memory_MemAvailable_bytes{%s} / node_memory_MemTotal_bytes{%s}) * 100' % [osSelector, osSelector], '{{instance}}')],
                        labelY1='Memory',
                        unit='percent',
                        decimals=1,
@@ -209,8 +230,8 @@ local prometheus = grafana.query.prometheus;
 
       local nodeDiskPanel =
         timeSeriesBase('Node root filesystem usage',
-                       [promTarget('(pve_disk_usage_bytes{%s} / pve_disk_size_bytes{%s} * on(id) group_left(name) max by (id, name) (pve_node_info{%s})) * 100' % [nodeSelector, nodeSelector, commonSelector], '{{name}}')],
-                       labelY1='Disk',
+                       [promTarget('(1 - node_filesystem_avail_bytes{mountpoint="/", %s} / node_filesystem_size_bytes{mountpoint="/", %s}) * 100' % [osSelector, osSelector], '{{instance}}')],
+                       labelY1='Used',
                        unit='percent',
                        decimals=1,
                        min=0,
@@ -219,7 +240,7 @@ local prometheus = grafana.query.prometheus;
 
       local storageTablePanel =
         tableBase('Storages',
-                  'Storages as seen by each node. Shared storages (for example Ceph pools) appear once per node.',
+                  'Storages as seen by each node. Shared storages (for example Ceph pools) appear once per node. Used % is orange from 80 % and red from 90 %, like the ProxmoxStorageUsage alert.',
                   [
                     rename('storage', 'Storage'),
                     rename('node', 'Node'),
@@ -229,7 +250,7 @@ local prometheus = grafana.query.prometheus;
                     statusCol('Value #B', 'Shared', { '0': { text: 'Local' }, '1': { text: 'Shared' } }, [{ color: 'transparent', value: null }], 90),
                     valueCol('Value #C', 'Used', 'bytes', 1, 110),
                     valueCol('Value #D', 'Total', 'bytes', 1, 110),
-                    valueCol('Value #E', 'Used %', 'percent', 1, 100),
+                    statusCol('Value #E', 'Used %', {}, usageSteps, 100, 'percent', 1),
                   ],
                   [{ id: 'merge', options: { reducers: [] } }],
                   [
@@ -247,7 +268,8 @@ local prometheus = grafana.query.prometheus;
                        unit='percent',
                        decimals=1,
                        min=0,
-                       max=100);
+                       max=100,
+                       thresholdSteps=usageSteps);
 
       local guestsTablePanel =
         tableBase('Guests',
@@ -403,23 +425,6 @@ local prometheus = grafana.query.prometheus;
                   [{ id: 'organize', options: { indexByName: { id: 0, state: 1 } } }],
                   [tableTarget('pve_ha_state{%s} == 1' % commonSelector)]);
 
-      local subscriptionPanel =
-        tableBase('Subscription',
-                  'Proxmox subscription per node: the active status, the support level and the renewal date.',
-                  [
-                    rename('status', 'Status'),
-                    rename('level', 'Level'),
-                    hide('Value #A'),
-                    hide('Value #B'),
-                    valueCol('Value #C', 'Renews', 'dateTimeAsIso', 0, 180),
-                  ],
-                  [{ id: 'merge', options: { reducers: [] } }],
-                  [
-                    tableTarget('max by (id, status) (pve_subscription_status{%s} == 1)' % commonSelector),
-                    tableTarget('max by (id, level) (pve_subscription_info{%s})' % commonSelector),
-                    tableTarget('max by (id) (pve_subscription_next_due_timestamp_seconds{%s}) * 1000' % commonSelector),
-                  ]);
-
       local replicationPanel =
         tableBase('Replication jobs',
                   'Storage replication jobs between nodes. Empty until a replication job is configured.',
@@ -461,13 +466,6 @@ local prometheus = grafana.query.prometheus;
                  { '0': { text: 'No quorum', color: color.red }, '1': { text: 'Quorate', color: color.green } },
                  unit='string',
                  desc='Quorum as corosync reports it on each node; shows the worst node. Without quorum /etc/pve is read-only and nodes with HA services reboot after 60 s.');
-
-      local corosyncMarginPanel =
-        statBase('Nodes that may fail',
-                 'min(max by (instance) (corosync_quorum_votes{%s, type="total"}) - max by (instance) (corosync_quorum_votes{%s, type="quorum"})) OR on() vector(-1)' % [corosyncSelector, corosyncSelector],
-                 [{ color: color.red, value: null }, { color: color.orange, value: 0 }, { color: color.green, value: 1 }],
-                 { '-1': { text: '-' } },
-                 desc='Votes present minus votes needed for quorum: how many more nodes can fail before the cluster loses quorum. 0 means the next failure stops the cluster.');
 
       local corosyncLinksDownPanel =
         statBase('Links down',
@@ -534,7 +532,7 @@ local prometheus = grafana.query.prometheus;
                     rename('link', 'Network'),
                     hide('peer_id'),
                     statusCol('Value #A', 'Status', upMap, statusSteps, 90),
-                    statusCol('Value #B', 'Latency', {}, [{ color: color.green, value: null }, { color: color.orange, value: 0.002 }, { color: color.red, value: 0.005 }], 110, 's', 2),
+                    statusCol('Value #B', 'Latency', {}, [{ color: color.green, value: null }, { color: color.orange, value: 0.004 }, { color: color.red, value: 0.005 }], 110, 's', 2),
                     statusCol('Value #C', 'Flaps', { '0': { text: '-' } }, [{ color: 'transparent', value: null }, { color: color.orange, value: 1 }], 90, decimals=0),
                   ],
                   [
@@ -594,51 +592,6 @@ local prometheus = grafana.query.prometheus;
                        decimals=0,
                        min=0,
                        desc='Average number of cluster messages waiting to be sent. Normally 0; a sustained non-zero value means corosync cannot keep up.');
-
-      local osNodesOnlinePanel =
-        statBase('Nodes online',
-                 'count(up{%s} == 1) OR on() vector(-1)' % osSelector,
-                 countSteps,
-                 { '-1': { text: '-' } },
-                 desc='Nodes whose node_exporter answers scrapes.');
-
-      local osNodesTablePanel =
-        tableBase('Nodes',
-                  'Basic inventory of the nodes as reported by node_exporter.',
-                  [
-                    show('instance', 'Node'),
-                    statusCol('Value #A', 'Status', upMap, statusSteps, 90),
-                    valueCol('Value #B', 'Cores', 'none', 0, 80),
-                    valueCol('Value #C', 'Memory total', 'bytes', 1, 130),
-                    valueCol('Value #D', 'Root FS used', 'percent', 1, 120),
-                    valueCol('Value #E', 'Uptime', 's', 0, 130),
-                  ],
-                  [{ id: 'merge', options: { reducers: [] } }],
-                  [
-                    tableTarget('max by (instance) (up{%s})' % osSelector),
-                    tableTarget('count by (instance) (node_cpu_seconds_total{mode="idle", %s})' % osSelector),
-                    tableTarget('max by (instance) (node_memory_MemTotal_bytes{%s})' % osSelector),
-                    tableTarget('max by (instance) ((1 - node_filesystem_avail_bytes{mountpoint="/", %s} / node_filesystem_size_bytes{mountpoint="/", %s}) * 100)' % [osSelector, osSelector]),
-                    tableTarget('max by (instance) (node_time_seconds{%s} - node_boot_time_seconds{%s})' % [osSelector, osSelector]),
-                  ]);
-
-      local osCpuPanel =
-        timeSeriesBase('CPU usage',
-                       [promTarget('(1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle", %s}[5m]))) * 100' % osSelector, '{{instance}}')],
-                       labelY1='CPU',
-                       unit='percent',
-                       decimals=1,
-                       min=0,
-                       max=100);
-
-      local osMemoryPanel =
-        timeSeriesBase('Memory usage',
-                       [promTarget('(1 - node_memory_MemAvailable_bytes{%s} / node_memory_MemTotal_bytes{%s}) * 100' % [osSelector, osSelector], '{{instance}}')],
-                       labelY1='Memory',
-                       unit='percent',
-                       decimals=1,
-                       min=0,
-                       max=100);
 
       local osLoadPanel =
         timeSeriesBase('Load 1m',
@@ -753,74 +706,218 @@ local prometheus = grafana.query.prometheus;
                        max=100,
                        desc='NVMe endurance estimate: 100 % means the rated write endurance is exhausted.');
 
+      local corosyncAvgLatencyPanel =
+        statBase('Corosync avg. latency',
+                 'avg(corosync_link_latency_seconds{%s}) OR on() vector(-1)' % corosyncSelector,
+                 [{ color: color.green, value: null }, { color: color.orange, value: 0.004 }, { color: color.red, value: 0.005 }],
+                 { '-1': { text: '-' } },
+                 unit='s',
+                 desc='Average latency of all corosync links. Proxmox VE requires under 5 ms. A single slow link can hide in the average; the ProxmoxCorosyncLinkLatency alert checks every link.');
+
+      local apiAvailabilityPanel =
+        availabilityTableBase('PVE API availability',
+                              'Share of the selected time range the PVE API (port 8006) of each node answered, as seen from any node. Red below 100 %.',
+                              'avg_over_time((max by (instance) (probe_success{%s}))[$__range:1m]) * 100' % blackboxSelector,
+                              [{ name: 'instance', disp: 'PVE node' }]);
+
+      local apiAvailabilityTimePanel =
+        timeSeriesBase('PVE API availability over time',
+                       [promTarget('max by (instance) (probe_success{%s}) * 100' % blackboxSelector, '{{instance}}')],
+                       labelY1='Available',
+                       unit='percent',
+                       min=0,
+                       max=100,
+                       desc='Whether the PVE API (port 8006) of each node answered, as seen from any node. 0 % means no node reached it.');
+
+      // Resources of the nodes (node_exporter) against what the running guests
+      // were given (PVE), per node plus a "Cluster" row.
+      local utilization = {
+        cpuTotal: 'count by (instance) (node_cpu_seconds_total{mode="idle", %s})' % osSelector,
+        memTotal: 'max by (instance) (node_memory_MemTotal_bytes{%s})' % osSelector,
+        // Limits of the running guests, summed per node. The PVE node name is the
+        // node_exporter instance. Nodes without running guests get 0.
+        provisioned(metric, total):
+          |||
+            sum by (instance) (label_replace(
+              max by (id) (%(metric)s{%(guest)s})
+                * on(id) group_left(node) max by (id, node) (pve_guest_info{%(common)s})
+                and on(id) (pve_up{%(guest)s} == 1),
+              "instance", "$1", "node", "(.*)"))
+            or on(instance) (0 * %(total)s)
+          ||| % { metric: metric, total: total, guest: guestSelector, common: commonSelector },
+        withCluster(perNode, cluster): '(%s) or label_replace(%s, "instance", "Cluster", "", "")' % [perNode, cluster],
+        abs(total, prov): self.withCluster('(%s) - (%s)' % [total, prov], 'sum(%s) - sum(%s)' % [total, prov]),
+        rel(total, prov): self.withCluster('((%s) - (%s)) / (%s) * 100' % [total, prov, total], '(sum(%s) - sum(%s)) / sum(%s) * 100' % [total, prov, total]),
+        sum(expr): self.withCluster(expr, 'sum(%s)' % expr),
+      };
+      local cpuProv = utilization.provisioned('pve_cpu_usage_limit', utilization.cpuTotal);
+      local memProv = utilization.provisioned('pve_memory_size_bytes', utilization.memTotal);
+      local availSteps = [{ color: color.red, value: null }, { color: color.orange, value: 0 }, { color: color.green, value: 10 }];
+
+      local clusterUtilizationPanel =
+        tableBase('Cluster utilization',
+                  'Cores and memory of each node (node_exporter) against what the guests running on it were given (cores and maximum memory from the guest configuration). Available is total minus provisioned: orange below 10 % of the total, red when the node is overcommitted. The Cluster row sums all nodes.',
+                  [
+                    show('instance', 'Node'),
+                    valueCol('Value #A', 'CPU total', 'none', 0, 100),
+                    valueCol('Value #B', 'CPU provisioned', 'none', 0, 130),
+                    valueCol('Value #C', 'CPU available', 'none', 0, 120),
+                    statusCol('Value #D', 'CPU available %', {}, availSteps, 130, 'percent', 0),
+                    valueCol('Value #E', 'Memory total', 'bytes', 1, 120),
+                    valueCol('Value #F', 'Memory provisioned', 'bytes', 1, 150),
+                    valueCol('Value #G', 'Memory available', 'bytes', 1, 140),
+                    statusCol('Value #H', 'Memory available %', {}, availSteps, 150, 'percent', 0),
+                  ],
+                  [
+                    { id: 'merge', options: { reducers: [] } },
+                    { id: 'organize', options: { indexByName: { instance: 0 } } },
+                  ],
+                  [
+                    tableTarget(utilization.sum(utilization.cpuTotal)),
+                    tableTarget(utilization.sum(cpuProv)),
+                    tableTarget(utilization.abs(utilization.cpuTotal, cpuProv)),
+                    tableTarget(utilization.rel(utilization.cpuTotal, cpuProv)),
+                    tableTarget(utilization.sum(utilization.memTotal)),
+                    tableTarget(utilization.sum(memProv)),
+                    tableTarget(utilization.abs(utilization.memTotal, memProv)),
+                    tableTarget(utilization.rel(utilization.memTotal, memProv)),
+                  ]);
+
+      local clusterCpuPanel =
+        timeSeriesBase('Cluster CPU usage',
+                       [promTarget('(1 - avg(rate(node_cpu_seconds_total{mode="idle", %s}[5m]))) * 100' % osSelector, 'cluster')],
+                       labelY1='CPU',
+                       unit='percent',
+                       decimals=1,
+                       min=0,
+                       max=100,
+                       desc='CPU usage of all cores of all nodes together.');
+
+      local clusterMemoryPanel =
+        timeSeriesBase('Cluster memory usage',
+                       [promTarget('(1 - sum(node_memory_MemAvailable_bytes{%s}) / sum(node_memory_MemTotal_bytes{%s})) * 100' % [osSelector, osSelector], 'cluster')],
+                       labelY1='Memory',
+                       unit='percent',
+                       decimals=1,
+                       min=0,
+                       max=100,
+                       desc='Memory usage of all nodes together.');
+
+      local chronySelector = 'cluster="$cluster", job="chrony-exporter", instance=~"$node_instance"';
+
+      // Same calculation as the ProxmoxTimeOffset alert, with a sign.
+      local chronyDeviationPanel =
+        timeSeriesBase('Node deviation from cluster time',
+                       [promTarget(|||
+                         1000 * (
+                           quantile(0.5, max by (instance) (chrony_tracking_system_time_seconds{%(sel)s}))
+                           - on() group_right max by (instance) (chrony_tracking_system_time_seconds{%(sel)s})
+                         )
+                       ||| % { sel: chronySelector }, '{{instance}}')],
+                       labelY1='Deviation',
+                       unit='ms',
+                       decimals=1,
+                       desc='How far the clock of each node is from the cluster time, the median of all nodes (chrony). Positive means the clock is ahead. The median is used rather than the average, so one wrong node does not pull the cluster time towards itself. The ProxmoxTimeOffset alert uses the same value.');
+
+      local chronySourcesPanel =
+        availabilityTableBase('NTP source availability',
+                              'Average reachability of each time source configured in chrony on each node over the selected time range: the share of polls that got an answer. Red below 100 %.',
+                              'avg_over_time((max by (instance, source_address, source_name) (chrony_sources_reachability_ratio{%s}))[$__range:1m]) * 100' % chronySelector,
+                              [{ name: 'instance', disp: 'Node' }, { name: 'source_name', disp: 'Source' }, { name: 'source_address', disp: 'Address' }]);
+
+      local chronySourcesTimePanel =
+        timeSeriesBase('NTP source availability over time',
+                       [promTarget('max by (instance, source_address, source_name) (chrony_sources_reachability_ratio{%s}) * 100' % chronySelector, '{{instance}} {{source_name}}')],
+                       labelY1='Reachable',
+                       unit='percent',
+                       min=0,
+                       max=100,
+                       desc='Reachability of each time source in chrony on each node: the share of the last 8 polls that got an answer. Chrony polls every 1 to 17 minutes, so a drop shows slowly.');
+
+      // Collapsed sections keep their panels inside the row.
+      local section(title, y, collapsed=true) =
+        row.new(title) + row.withCollapsed(collapsed) + { gridPos: { x: 0, y: y, w: 24, h: 1 } };
+
       local panels = [
-        row.new('Cluster') + { gridPos: { x: 0, y: 0, w: 24, h: 1 } },
+        section('Overview', 0, collapsed=false),
         quorumPanel { gridPos: { x: 0, y: 1, w: 5, h: 4 } },
-        nodesOnlinePanel { gridPos: { x: 5, y: 1, w: 3, h: 4 } },
-        nodesTotalPanel { gridPos: { x: 8, y: 1, w: 3, h: 4 } },
-        clusterStoragePanel { gridPos: { x: 11, y: 1, w: 5, h: 4 } },
-        guestsRunningPanel { gridPos: { x: 16, y: 1, w: 4, h: 4 } },
-        guestsTotalPanel { gridPos: { x: 20, y: 1, w: 4, h: 4 } },
-        row.new('Nodes') + { gridPos: { x: 0, y: 5, w: 24, h: 1 } },
-        nodesTablePanel { gridPos: { x: 0, y: 6, w: 24, h: 7 } },
-        nodeCpuPanel { gridPos: { x: 0, y: 13, w: 8, h: 7 } },
-        nodeMemoryPanel { gridPos: { x: 8, y: 13, w: 8, h: 7 } },
-        nodeDiskPanel { gridPos: { x: 16, y: 13, w: 8, h: 7 } },
-        row.new('Storages') + { gridPos: { x: 0, y: 20, w: 24, h: 1 } },
-        storageTablePanel { gridPos: { x: 0, y: 21, w: 24, h: 8 } },
-        storageUsagePanel { gridPos: { x: 0, y: 29, w: 24, h: 7 } },
-        row.new('Guests') + { gridPos: { x: 0, y: 36, w: 24, h: 1 } },
-        guestsTablePanel { gridPos: { x: 0, y: 37, w: 24, h: 7 } },
-        guestCoresPanel { gridPos: { x: 0, y: 44, w: 24, h: 8 } },
-        guestCpuPanel { gridPos: { x: 0, y: 52, w: 12, h: 7 } },
-        guestMemoryPanel { gridPos: { x: 12, y: 52, w: 12, h: 7 } },
-        guestNetworkPanel { gridPos: { x: 0, y: 59, w: 12, h: 7 } },
-        guestDiskPanel { gridPos: { x: 12, y: 59, w: 12, h: 7 } },
-        guestLocksPanel { gridPos: { x: 0, y: 66, w: 12, h: 6 } },
-        guestOomPanel { gridPos: { x: 12, y: 66, w: 12, h: 6 } },
-        guestCpuPerCorePanel { gridPos: { x: 0, y: 72, w: 12, h: 7 } },
-        guestCpuPerSocketPanel { gridPos: { x: 12, y: 72, w: 12, h: 7 } },
-        row.new('Replication') + { gridPos: { x: 0, y: 79, w: 24, h: 1 } },
-        replicationPanel { gridPos: { x: 0, y: 80, w: 24, h: 7 } },
-        row.new('Operations') + { gridPos: { x: 0, y: 87, w: 24, h: 1 } },
-        haStatePanel { gridPos: { x: 0, y: 88, w: 8, h: 7 } },
-        subscriptionPanel { gridPos: { x: 8, y: 88, w: 12, h: 7 } },
-        notBackedUpPanel { gridPos: { x: 20, y: 88, w: 4, h: 7 } },
-        row.new('Corosync') + { gridPos: { x: 0, y: 95, w: 24, h: 1 } },
-        corosyncQuoratePanel { gridPos: { x: 0, y: 96, w: 4, h: 4 } },
-        corosyncMarginPanel { gridPos: { x: 4, y: 96, w: 4, h: 4 } },
-        corosyncLinksDownPanel { gridPos: { x: 8, y: 96, w: 4, h: 4 } },
-        corosyncFlapsPanel { gridPos: { x: 12, y: 96, w: 4, h: 4 } },
-        corosyncTokenLossPanel { gridPos: { x: 16, y: 96, w: 4, h: 4 } },
-        corosyncRetransmitsPanel { gridPos: { x: 20, y: 96, w: 4, h: 4 } },
-        corosyncNodesPanel { gridPos: { x: 0, y: 100, w: 12, h: 7 } },
-        corosyncLinksPanel { gridPos: { x: 12, y: 100, w: 12, h: 7 } },
-        corosyncLatencyPanel { gridPos: { x: 0, y: 107, w: 12, h: 7 } },
-        corosyncTokenRoundPanel { gridPos: { x: 12, y: 107, w: 12, h: 7 } },
-        corosyncFlapsTimePanel { gridPos: { x: 0, y: 114, w: 6, h: 7 } },
-        corosyncTokenLossTimePanel { gridPos: { x: 6, y: 114, w: 6, h: 7 } },
-        corosyncRetransmitsTimePanel { gridPos: { x: 12, y: 114, w: 6, h: 7 } },
-        corosyncBacklogPanel { gridPos: { x: 18, y: 114, w: 6, h: 7 } },
-        row.new('Node OS overview') + { gridPos: { x: 0, y: 121, w: 24, h: 1 } },
-        osNodesOnlinePanel { gridPos: { x: 0, y: 122, w: 4, h: 5 } },
-        osNodesTablePanel { gridPos: { x: 4, y: 122, w: 20, h: 5 } },
-        row.new('Node CPU & memory') + { gridPos: { x: 0, y: 127, w: 24, h: 1 } },
-        osCpuPanel { gridPos: { x: 0, y: 128, w: 6, h: 7 } },
-        osMemoryPanel { gridPos: { x: 6, y: 128, w: 6, h: 7 } },
-        osLoadPanel { gridPos: { x: 12, y: 128, w: 6, h: 7 } },
-        osOomPanel { gridPos: { x: 18, y: 128, w: 6, h: 7 } },
-        osCpuPerCorePanel { gridPos: { x: 0, y: 135, w: 12, h: 7 } },
-        osCpuPerSocketPanel { gridPos: { x: 12, y: 135, w: 12, h: 7 } },
-        row.new('Node disk & network') + { gridPos: { x: 0, y: 142, w: 24, h: 1 } },
-        osFilesystemPanel { gridPos: { x: 0, y: 143, w: 8, h: 7 } },
-        osDiskIOPanel { gridPos: { x: 8, y: 143, w: 8, h: 7 } },
-        osNetworkPanel { gridPos: { x: 16, y: 143, w: 8, h: 7 } },
-        row.new('SMART (disk health)') + { gridPos: { x: 0, y: 150, w: 24, h: 1 } },
-        smartDevicesPanel { gridPos: { x: 0, y: 151, w: 4, h: 4 } },
-        smartIssuesPanel { gridPos: { x: 4, y: 151, w: 4, h: 4 } },
-        smartTablePanel { gridPos: { x: 8, y: 151, w: 16, h: 6 } },
-        smartTemperaturePanel { gridPos: { x: 0, y: 157, w: 12, h: 7 } },
-        smartWearoutPanel { gridPos: { x: 12, y: 157, w: 12, h: 7 } },
+        nodesOnlinePanel { gridPos: { x: 5, y: 1, w: 5, h: 4 } },
+        smartIssuesPanel { gridPos: { x: 10, y: 1, w: 5, h: 4 } },
+        notBackedUpPanel { gridPos: { x: 15, y: 1, w: 5, h: 4 } },
+        corosyncAvgLatencyPanel { gridPos: { x: 20, y: 1, w: 4, h: 4 } },
+        nodesTablePanel { gridPos: { x: 0, y: 5, w: 24, h: 7 } },
+        nodeCpuPanel { gridPos: { x: 0, y: 12, w: 8, h: 7 } },
+        nodeMemoryPanel { gridPos: { x: 8, y: 12, w: 8, h: 7 } },
+        nodeDiskPanel { gridPos: { x: 16, y: 12, w: 8, h: 7 } },
+        storageTablePanel { gridPos: { x: 0, y: 19, w: 24, h: 8 } },
+        storageUsagePanel { gridPos: { x: 0, y: 27, w: 24, h: 7 } },
+
+        section('PVE details', 34)
+        + row.withPanels([
+          guestsTablePanel { gridPos: { x: 0, y: 35, w: 20, h: 8 } },
+          guestsRunningPanel { gridPos: { x: 20, y: 35, w: 4, h: 4 } },
+          guestsTotalPanel { gridPos: { x: 20, y: 39, w: 4, h: 4 } },
+          guestCoresPanel { gridPos: { x: 0, y: 43, w: 24, h: 8 } },
+          guestCpuPanel { gridPos: { x: 0, y: 51, w: 12, h: 7 } },
+          guestMemoryPanel { gridPos: { x: 12, y: 51, w: 12, h: 7 } },
+          guestNetworkPanel { gridPos: { x: 0, y: 58, w: 12, h: 7 } },
+          guestDiskPanel { gridPos: { x: 12, y: 58, w: 12, h: 7 } },
+          guestLocksPanel { gridPos: { x: 0, y: 65, w: 12, h: 6 } },
+          guestOomPanel { gridPos: { x: 12, y: 65, w: 12, h: 6 } },
+          guestCpuPerCorePanel { gridPos: { x: 0, y: 71, w: 12, h: 7 } },
+          guestCpuPerSocketPanel { gridPos: { x: 12, y: 71, w: 12, h: 7 } },
+          haStatePanel { gridPos: { x: 0, y: 78, w: 12, h: 7 } },
+          replicationPanel { gridPos: { x: 12, y: 78, w: 12, h: 7 } },
+          apiAvailabilityPanel { gridPos: { x: 0, y: 85, w: 12, h: 7 } },
+          apiAvailabilityTimePanel { gridPos: { x: 12, y: 85, w: 12, h: 7 } },
+        ]),
+
+        section('Cluster utilization', 92)
+        + row.withPanels([
+          clusterUtilizationPanel { gridPos: { x: 0, y: 93, w: 24, h: 8 } },
+          clusterCpuPanel { gridPos: { x: 0, y: 101, w: 12, h: 7 } },
+          clusterMemoryPanel { gridPos: { x: 12, y: 101, w: 12, h: 7 } },
+        ]),
+
+        section('Node details', 108)
+        + row.withPanels([
+          osCpuPerCorePanel { gridPos: { x: 0, y: 109, w: 8, h: 7 } },
+          osCpuPerSocketPanel { gridPos: { x: 8, y: 109, w: 8, h: 7 } },
+          osLoadPanel { gridPos: { x: 16, y: 109, w: 8, h: 7 } },
+          osFilesystemPanel { gridPos: { x: 0, y: 116, w: 12, h: 7 } },
+          osDiskIOPanel { gridPos: { x: 12, y: 116, w: 12, h: 7 } },
+          osNetworkPanel { gridPos: { x: 0, y: 123, w: 12, h: 7 } },
+          osOomPanel { gridPos: { x: 12, y: 123, w: 12, h: 7 } },
+          smartDevicesPanel { gridPos: { x: 0, y: 130, w: 4, h: 6 } },
+          smartIssuesPanel { gridPos: { x: 4, y: 130, w: 4, h: 6 } },
+          smartTablePanel { gridPos: { x: 8, y: 130, w: 16, h: 6 } },
+          smartTemperaturePanel { gridPos: { x: 0, y: 136, w: 12, h: 7 } },
+          smartWearoutPanel { gridPos: { x: 12, y: 136, w: 12, h: 7 } },
+        ]),
+
+        section('Corosync details', 143)
+        + row.withPanels([
+          corosyncQuoratePanel { gridPos: { x: 0, y: 144, w: 5, h: 4 } },
+          corosyncLinksDownPanel { gridPos: { x: 5, y: 144, w: 5, h: 4 } },
+          corosyncFlapsPanel { gridPos: { x: 10, y: 144, w: 5, h: 4 } },
+          corosyncTokenLossPanel { gridPos: { x: 15, y: 144, w: 5, h: 4 } },
+          corosyncRetransmitsPanel { gridPos: { x: 20, y: 144, w: 4, h: 4 } },
+          corosyncNodesPanel { gridPos: { x: 0, y: 148, w: 12, h: 7 } },
+          corosyncLinksPanel { gridPos: { x: 12, y: 148, w: 12, h: 7 } },
+          corosyncLatencyPanel { gridPos: { x: 0, y: 155, w: 12, h: 7 } },
+          corosyncTokenRoundPanel { gridPos: { x: 12, y: 155, w: 12, h: 7 } },
+          corosyncFlapsTimePanel { gridPos: { x: 0, y: 162, w: 6, h: 7 } },
+          corosyncTokenLossTimePanel { gridPos: { x: 6, y: 162, w: 6, h: 7 } },
+          corosyncRetransmitsTimePanel { gridPos: { x: 12, y: 162, w: 6, h: 7 } },
+          corosyncBacklogPanel { gridPos: { x: 18, y: 162, w: 6, h: 7 } },
+        ]),
+
+        section('Chrony details', 169)
+        + row.withPanels([
+          chronyDeviationPanel { gridPos: { x: 0, y: 170, w: 12, h: 8 } },
+          chronySourcesPanel { gridPos: { x: 12, y: 170, w: 12, h: 8 } },
+          chronySourcesTimePanel { gridPos: { x: 0, y: 178, w: 24, h: 8 } },
+        ]),
       ];
 
       dashboard.new('Proxmox VE')
